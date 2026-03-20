@@ -10,9 +10,15 @@ from .db import get_session, init_db
 from .backtest.service import calculate_summary
 from .notifier.dispatcher import NotificationDispatcher, NotificationSettings
 from .notifier.service import SignalSummary, build_notification_text
+from .scheduler.auto_task import execute_auto_screening
+from .scheduler.jobs import build_scheduler
+from .scheduler.runner import ScreeningRunner
 from .screener.engine import ScreenerEngine
 from .screener.service import list_recent_results, run_manual_screening
 from .trader.service import buy, ensure_default_account, get_account_snapshot, list_positions, sell
+
+scheduler_runner = ScreeningRunner(retry_times=3, retry_interval_seconds=10)
+scheduler = build_scheduler(scheduler_runner, execute_auto_screening)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -77,6 +83,12 @@ class BacktestSummaryResponse(BaseModel):
     total_return_pct: float
     trade_count: int
     win_rate_pct: float
+
+
+class SchedulerStatusResponse(BaseModel):
+    running: bool
+    job_id: str
+    trigger: str
 
 
 @app.get("/health")
@@ -167,3 +179,28 @@ def get_backtest_summary(session: Session = Depends(get_session)) -> BacktestSum
         trade_count=summary.trade_count,
         win_rate_pct=summary.win_rate_pct,
     )
+
+
+@app.get("/scheduler/status", response_model=SchedulerStatusResponse)
+def get_scheduler_status() -> SchedulerStatusResponse:
+    job = scheduler.get_job("auto_screening")
+    if job is None:
+        return SchedulerStatusResponse(running=scheduler.running, job_id="missing", trigger="none")
+    is_active = scheduler.running and job.next_run_time is not None
+    return SchedulerStatusResponse(running=is_active, job_id=job.id, trigger=str(job.trigger))
+
+
+@app.post("/scheduler/start", response_model=SchedulerStatusResponse)
+def start_scheduler() -> SchedulerStatusResponse:
+    if not scheduler.running:
+        scheduler.start()
+    else:
+        scheduler.resume_job("auto_screening")
+    return get_scheduler_status()
+
+
+@app.post("/scheduler/stop", response_model=SchedulerStatusResponse)
+def stop_scheduler() -> SchedulerStatusResponse:
+    if scheduler.running:
+        scheduler.pause_job("auto_screening")
+    return get_scheduler_status()
