@@ -47,6 +47,8 @@ def test_run_screening_and_query_results(tmp_path: Path) -> None:
     payload = run_response.json()
     assert payload["status"] == "success"
     assert payload["passed_count"] == 1
+    assert payload["notification_results"]
+    assert payload["notification_results"][0]["status"] in {"sent", "failed", "skipped"}
 
     list_response = client.get("/screenings/results?limit=10")
     assert list_response.status_code == 200

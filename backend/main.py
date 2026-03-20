@@ -4,9 +4,12 @@ from sqlalchemy.orm import Session
 from decimal import Decimal
 from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
+from datetime import date
 
 from .db import get_session, init_db
 from .backtest.service import calculate_summary
+from .notifier.dispatcher import NotificationDispatcher, NotificationSettings
+from .notifier.service import SignalSummary, build_notification_text
 from .screener.engine import ScreenerEngine
 from .screener.service import list_recent_results, run_manual_screening
 from .trader.service import buy, ensure_default_account, get_account_snapshot, list_positions, sell
@@ -39,6 +42,7 @@ class ScreeningRunResponse(BaseModel):
     task_id: int
     status: str
     passed_count: int
+    notification_results: list[dict]
 
 
 class ScreeningResultsResponse(BaseModel):
@@ -85,7 +89,16 @@ def run_screenings(request: ScreeningRunRequest, session: Session = Depends(get_
     symbols = request.symbols or ["000001", "600000", "000333"]
     task = run_manual_screening(session=session, symbols=symbols, engine=ScreenerEngine())
     passed_count = int(getattr(task, "passed_count", 0))
-    return ScreeningRunResponse(task_id=task.id, status=task.status, passed_count=passed_count)
+
+    summary = SignalSummary(trade_date=date.today().isoformat(), signal_count=passed_count)
+    text = build_notification_text(summary)
+    dispatcher = NotificationDispatcher(NotificationSettings.from_env())
+    results = dispatcher.dispatch(text)
+    payload = [
+        {"channel": row.channel, "status": row.status, "message": row.message}
+        for row in results
+    ]
+    return ScreeningRunResponse(task_id=task.id, status=task.status, passed_count=passed_count, notification_results=payload)
 
 
 @app.get("/screenings/results", response_model=ScreeningResultsResponse)

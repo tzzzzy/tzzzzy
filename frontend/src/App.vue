@@ -70,12 +70,20 @@ async function runScreening() {
       .map((item) => item.trim())
       .filter(Boolean)
 
-    const runPayload = await requestJson<{ task_id: number; status: string; passed_count: number }>('/screenings/run', {
+    const runPayload = await requestJson<{
+      task_id: number
+      status: string
+      passed_count: number
+      notification_results: Array<{ channel: string; status: string; message: string }>
+    }>('/screenings/run', {
       method: 'POST',
       body: JSON.stringify({ symbols }),
     })
 
-    screeningStatus.value = `任务 #${runPayload.task_id} 状态: ${runPayload.status}，命中: ${runPayload.passed_count}`
+    const notifyStatus = runPayload.notification_results
+      .map((row) => `${row.channel}:${row.status}`)
+      .join(', ')
+    screeningStatus.value = `任务 #${runPayload.task_id} 状态: ${runPayload.status}，命中: ${runPayload.passed_count}，通知: ${notifyStatus}`
     await loadResults()
   } catch (error) {
     screeningStatus.value = `筛选失败: ${String(error)}`
