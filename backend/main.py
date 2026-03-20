@@ -2,13 +2,20 @@ from pydantic import BaseModel, Field
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 from decimal import Decimal
+from contextlib import asynccontextmanager
 
 from .db import get_session, init_db
 from .screener.engine import ScreenerEngine
 from .screener.service import list_recent_results, run_manual_screening
 from .trader.service import buy, ensure_default_account, get_account_snapshot, list_positions, sell
 
-app = FastAPI(title="Investment Screener API")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Investment Screener API", lifespan=lifespan)
 
 
 class ScreeningRunRequest(BaseModel):
@@ -45,11 +52,6 @@ class AccountResponse(BaseModel):
 
 class PositionsResponse(BaseModel):
     items: list[dict]
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    init_db()
 
 
 @app.get("/health")
