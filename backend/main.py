@@ -3,6 +3,7 @@ from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 from decimal import Decimal
 from contextlib import asynccontextmanager
+from fastapi.middleware.cors import CORSMiddleware
 
 from .db import get_session, init_db
 from .backtest.service import calculate_summary
@@ -17,6 +18,17 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Investment Screener API", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class ScreeningRunRequest(BaseModel):
