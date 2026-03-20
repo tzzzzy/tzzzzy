@@ -28,6 +28,12 @@ type BacktestSummary = {
   win_rate_pct: number
 }
 
+type SchedulerStatus = {
+  running: boolean
+  job_id: string
+  trigger: string
+}
+
 const symbolsText = ref('000001,600000,000333')
 const screeningStatus = ref('')
 const screeningResults = ref<ScreeningResult[]>([])
@@ -40,6 +46,8 @@ const accountCash = ref(0)
 const positions = ref<Position[]>([])
 
 const backtestSummary = ref<BacktestSummary | null>(null)
+const schedulerStatus = ref<SchedulerStatus | null>(null)
+const schedulerMessage = ref('')
 const busy = ref(false)
 
 const hasResults = computed(() => screeningResults.value.length > 0)
@@ -139,10 +147,34 @@ async function loadBacktestSummary() {
   backtestSummary.value = await requestJson<BacktestSummary>('/backtest/summary')
 }
 
+async function loadSchedulerStatus() {
+  schedulerStatus.value = await requestJson<SchedulerStatus>('/scheduler/status')
+}
+
+async function startScheduler() {
+  busy.value = true
+  try {
+    schedulerStatus.value = await requestJson<SchedulerStatus>('/scheduler/start', { method: 'POST' })
+    schedulerMessage.value = '定时筛选已启动'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function stopScheduler() {
+  busy.value = true
+  try {
+    schedulerStatus.value = await requestJson<SchedulerStatus>('/scheduler/stop', { method: 'POST' })
+    schedulerMessage.value = '定时筛选已暂停'
+  } finally {
+    busy.value = false
+  }
+}
+
 async function bootstrap() {
   busy.value = true
   try {
-    await Promise.all([loadResults(), loadTradingData(), loadBacktestSummary()])
+    await Promise.all([loadResults(), loadTradingData(), loadBacktestSummary(), loadSchedulerStatus()])
   } finally {
     busy.value = false
   }
@@ -223,7 +255,19 @@ onMounted(() => {
     </section>
 
     <section class="card">
-      <h2>3. 回测摘要</h2>
+      <h2>3. 定时筛选</h2>
+      <div class="row">
+        <button :disabled="busy" @click="startScheduler">启动定时任务</button>
+        <button :disabled="busy" @click="stopScheduler">暂停定时任务</button>
+      </div>
+      <p class="hint" v-if="schedulerStatus">
+        任务ID：{{ schedulerStatus.job_id }}，状态：{{ schedulerStatus.running ? '运行中' : '已暂停' }}
+      </p>
+      <p class="hint" v-if="schedulerMessage">{{ schedulerMessage }}</p>
+    </section>
+
+    <section class="card">
+      <h2>4. 回测摘要</h2>
       <div v-if="backtestSummary" class="summary">
         <div>初始资金：{{ backtestSummary.initial_cash.toFixed(2) }}</div>
         <div>可用资金：{{ backtestSummary.available_cash.toFixed(2) }}</div>
