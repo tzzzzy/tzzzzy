@@ -5,6 +5,7 @@ from decimal import Decimal
 from contextlib import asynccontextmanager
 
 from .db import get_session, init_db
+from .backtest.service import calculate_summary
 from .screener.engine import ScreenerEngine
 from .screener.service import list_recent_results, run_manual_screening
 from .trader.service import buy, ensure_default_account, get_account_snapshot, list_positions, sell
@@ -52,6 +53,14 @@ class AccountResponse(BaseModel):
 
 class PositionsResponse(BaseModel):
     items: list[dict]
+
+
+class BacktestSummaryResponse(BaseModel):
+    initial_cash: float
+    available_cash: float
+    total_return_pct: float
+    trade_count: int
+    win_rate_pct: float
 
 
 @app.get("/health")
@@ -121,3 +130,15 @@ def get_trading_positions(session: Session = Depends(get_session)) -> PositionsR
         for row in list_positions(session=session, account_id=account.id)
     ]
     return PositionsResponse(items=items)
+
+
+@app.get("/backtest/summary", response_model=BacktestSummaryResponse)
+def get_backtest_summary(session: Session = Depends(get_session)) -> BacktestSummaryResponse:
+    summary = calculate_summary(session=session)
+    return BacktestSummaryResponse(
+        initial_cash=float(summary.initial_cash),
+        available_cash=float(summary.available_cash),
+        total_return_pct=summary.total_return_pct,
+        trade_count=summary.trade_count,
+        win_rate_pct=summary.win_rate_pct,
+    )
