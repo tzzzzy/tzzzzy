@@ -17,6 +17,20 @@ class TradeResult:
     available_cash: Decimal
 
 
+@dataclass
+class AccountSnapshot:
+    account_id: int
+    initial_cash: Decimal
+    available_cash: Decimal
+
+
+@dataclass
+class PositionSnapshot:
+    symbol: str
+    quantity: int
+    avg_cost: Decimal
+
+
 def ensure_default_account(session: Session, initial_cash: Decimal = Decimal("100000.00")) -> PaperAccount:
     account = session.execute(select(PaperAccount).limit(1)).scalar_one_or_none()
     if account is not None:
@@ -27,6 +41,27 @@ def ensure_default_account(session: Session, initial_cash: Decimal = Decimal("10
     session.commit()
     session.refresh(account)
     return account
+
+
+def get_account_snapshot(session: Session) -> AccountSnapshot:
+    account = ensure_default_account(session=session)
+    return AccountSnapshot(
+        account_id=account.id,
+        initial_cash=account.initial_cash,
+        available_cash=account.available_cash,
+    )
+
+
+def list_positions(session: Session, account_id: int) -> list[PositionSnapshot]:
+    rows = session.execute(
+        select(PaperPosition)
+        .where(PaperPosition.account_id == account_id)
+        .order_by(PaperPosition.symbol.asc())
+    ).scalars().all()
+    return [
+        PositionSnapshot(symbol=row.symbol, quantity=row.quantity, avg_cost=row.avg_cost)
+        for row in rows
+    ]
 
 
 def buy(session: Session, account_id: int, symbol: str, quantity: int, price: Decimal) -> TradeResult:

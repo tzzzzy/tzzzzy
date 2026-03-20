@@ -1,10 +1,12 @@
 from pydantic import BaseModel, Field
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
+from decimal import Decimal
 
 from .db import get_session, init_db
 from .screener.engine import ScreenerEngine
 from .screener.service import list_recent_results, run_manual_screening
+from .trader.service import buy, ensure_default_account, get_account_snapshot, list_positions, sell
 
 app = FastAPI(title="Investment Screener API")
 
@@ -20,6 +22,28 @@ class ScreeningRunResponse(BaseModel):
 
 
 class ScreeningResultsResponse(BaseModel):
+    items: list[dict]
+
+
+class TradeRequest(BaseModel):
+    symbol: str
+    quantity: int = Field(gt=0)
+    price: Decimal = Field(gt=0)
+
+
+class TradeResponse(BaseModel):
+    success: bool
+    message: str
+    available_cash: float
+
+
+class AccountResponse(BaseModel):
+    account_id: int
+    initial_cash: float
+    available_cash: float
+
+
+class PositionsResponse(BaseModel):
     items: list[dict]
 
 
@@ -45,3 +69,53 @@ def run_screenings(request: ScreeningRunRequest, session: Session = Depends(get_
 def get_screening_results(limit: int = 20, session: Session = Depends(get_session)) -> ScreeningResultsResponse:
     items = list_recent_results(session=session, limit=limit)
     return ScreeningResultsResponse(items=items)
+
+
+@app.get("/trading/account", response_model=AccountResponse)
+def get_trading_account(session: Session = Depends(get_session)) -> AccountResponse:
+    snapshot = get_account_snapshot(session=session)
+    return AccountResponse(
+        account_id=snapshot.account_id,
+        initial_cash=float(snapshot.initial_cash),
+        available_cash=float(snapshot.available_cash),
+    )
+
+
+@app.post("/trading/buy", response_model=TradeResponse)
+def post_buy(request: TradeRequest, session: Session = Depends(get_session)) -> TradeResponse:
+    account = ensure_default_account(session=session)
+    result = buy(
+        session=session,
+        account_id=account.id,
+        symbol=request.symbol,
+        quantity=request.quantity,
+        price=request.price,
+    )
+    return TradeResponse(success=result.success, message=result.message, available_cash=float(result.available_cash))
+
+
+@app.post("/trading/sell", response_model=TradeResponse)
+def post_sell(request: TradeRequest, session: Session = Depends(get_session)) -> TradeResponse:
+    account = ensure_default_account(session=session)
+    result = sell(
+        session=session,
+        account_id=account.id,
+        symbol=request.symbol,
+        quantity=request.quantity,
+        price=request.price,
+    )
+    return TradeResponse(success=result.success, message=result.message, available_cash=float(result.available_cash))
+
+
+@app.get("/trading/positions", response_model=PositionsResponse)
+def get_trading_positions(session: Session = Depends(get_session)) -> PositionsResponse:
+    account = ensure_default_account(session=session)
+    items = [
+        {
+            "symbol": row.symbol,
+            "quantity": row.quantity,
+            "avg_cost": float(row.avg_cost),
+        }
+        for row in list_positions(session=session, account_id=account.id)
+    ]
+    return PositionsResponse(items=items)
