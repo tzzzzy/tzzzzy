@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, nextTick } from 'vue'
+import * as echarts from 'echarts'
 
 const apiBase = import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8080'
 
@@ -34,6 +35,20 @@ type SchedulerStatus = {
   trigger: string
 }
 
+type BacktestHistoryItem = {
+  id: number
+  name: string
+  start_date: string
+  end_date: string
+  initial_cash: number
+  final_equity: number | null
+  total_return_pct: number
+  trade_count: number
+  win_rate_pct: number
+  status: string
+  created_at: string
+}
+
 const symbolsText = ref('000001,600000,000333')
 const screeningStatus = ref('')
 const screeningResults = ref<ScreeningResult[]>([])
@@ -48,6 +63,9 @@ const positions = ref<Position[]>([])
 const backtestSummary = ref<BacktestSummary | null>(null)
 const schedulerStatus = ref<SchedulerStatus | null>(null)
 const schedulerMessage = ref('')
+const backtestHistory = ref<BacktestHistoryItem[]>([])
+const selectedBacktestId = ref<number | null>(null)
+const equipmentCurveData = ref<Array<{ date: string; return_pct: number }>>([]);
 const busy = ref(false)
 
 const hasResults = computed(() => screeningResults.value.length > 0)
@@ -171,10 +189,83 @@ async function stopScheduler() {
   }
 }
 
+async function loadBacktestHistory() {
+  const payload = await requestJson<{ items: BacktestHistoryItem[] }>('/backtest/history?limit=10')
+  backtestHistory.value = payload.items
+}
+
+async function runBacktest() {
+  busy.value = true
+  try {
+    const result = await requestJson<BacktestHistoryItem>('/backtest/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '手动回测',
+        start_date: '2024-01-01',
+        end_date: '2024-12-31',
+        initial_cash: 100000,
+      }),
+    })
+    await loadBacktestHistory()
+    selectedBacktestId.value = result.id
+    await loadEquityCurve(result.id)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadEquityCurve(taskId: number) {
+  const payload = await requestJson<{ points: Array<{ date: string; return_pct: number }> }>(`/backtest/equity-curve/${taskId}`)
+  equipmentCurveData.value = payload.points
+  await nextTick()
+  renderEquityCurveChart()
+}
+
+function renderEquityCurveChart() {
+  const charDiv = document.getElementById('equity-curve-chart')
+  if (!charDiv || equipmentCurveData.value.length === 0) return
+
+  const chart = echarts.init(charDiv)
+  const dates = equipmentCurveData.value.map((p) => p.date)
+  const returns = equipmentCurveData.value.map((p) => p.return_pct)
+
+  const option: echarts.EChartsOption = {
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params: any) => {
+        if (Array.isArray(params) && params[0]) {
+          return `${params[0].name}: ${params[0].value.toFixed(3)}%`
+        }
+        return ''
+      },
+    },
+    xAxis: {
+      type: 'category',
+      data: dates,
+      boundaryGap: false,
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: { formatter: '{value}%' },
+    },
+    series: [
+      {
+        data: returns,
+        type: 'line',
+        smooth: true,
+        itemStyle: { color: '#2E86AB' },
+        areaStyle: { color: 'rgba(46, 134, 171, 0.2)' },
+      },
+    ],
+  }
+  chart.setOption(option)
+  window.addEventListener('resize', () => chart.resize())
+}
+
 async function bootstrap() {
   busy.value = true
   try {
-    await Promise.all([loadResults(), loadTradingData(), loadBacktestSummary(), loadSchedulerStatus()])
+    await Promise.all([loadResults(), loadTradingData(), loadBacktestSummary(), loadSchedulerStatus(), loadBacktestHistory()])
   } finally {
     busy.value = false
   }
@@ -276,6 +367,41 @@ onMounted(() => {
         <div>胜率：{{ backtestSummary.win_rate_pct.toFixed(2) }}%</div>
       </div>
       <p v-else class="hint">暂无回测数据</p>
+    </section>
+
+    <section class="card">
+      <h2>5. 回测历史与收益曲线</h2>
+      <div class="row">
+        <button :disabled="busy" @click="runBacktest">运行回测</button>
+      </div>
+
+      <table v-if="backtestHistory.length" class="compact">
+        <thead>
+          <tr>
+            <th>名称</th>
+            <th>时间段</th>
+            <th>收益率</th>
+            <th>交易数</th>
+            <th>胜率</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in backtestHistory" :key="item.id">
+            <td>{{ item.name }}</td>
+            <td>{{ item.start_date }} - {{ item.end_date }}</td>
+            <td>{{ item.total_return_pct.toFixed(3) }}%</td>
+            <td>{{ item.trade_count }}</td>
+            <td>{{ item.win_rate_pct.toFixed(2) }}%</td>
+            <td>
+              <button @click="loadEquityCurve(item.id)" :disabled="busy" class="btn-small">查看</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="hint">暂无回测任务</p>
+
+      <div id="equity-curve-chart" class="chart" v-if="equipmentCurveData.length"></div>
     </section>
   </main>
 </template>
