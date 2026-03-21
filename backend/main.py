@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from datetime import date
 
 from .db import get_session, init_db
-from .backtest.service import calculate_summary
+from .backtest.service import calculate_summary, get_backtest_history, get_backtest_equity_curve, run_backtest
 from .notifier.dispatcher import NotificationDispatcher, NotificationSettings
 from .notifier.service import SignalSummary, build_notification_text
 from .scheduler.auto_task import execute_auto_screening
@@ -83,6 +83,40 @@ class BacktestSummaryResponse(BaseModel):
     total_return_pct: float
     trade_count: int
     win_rate_pct: float
+
+
+class BacktestRunRequest(BaseModel):
+    name: str = "backtest"
+    start_date: date
+    end_date: date
+    initial_cash: Decimal = Field(gt=0)
+
+
+class BacktestHistoryItem(BaseModel):
+    id: int
+    name: str
+    start_date: date
+    end_date: date
+    initial_cash: float
+    final_equity: float | None
+    total_return_pct: float
+    trade_count: int
+    win_rate_pct: float
+    status: str
+    created_at: str
+
+
+class BacktestHistoryResponse(BaseModel):
+    items: list[BacktestHistoryItem]
+
+
+class EquityCurvePoint(BaseModel):
+    date: str
+    return_pct: float
+
+
+class EquityCurveResponse(BaseModel):
+    points: list[EquityCurvePoint]
 
 
 class SchedulerStatusResponse(BaseModel):
@@ -178,6 +212,64 @@ def get_backtest_summary(session: Session = Depends(get_session)) -> BacktestSum
         total_return_pct=summary.total_return_pct,
         trade_count=summary.trade_count,
         win_rate_pct=summary.win_rate_pct,
+    )
+
+
+@app.post("/backtest/run", response_model=BacktestHistoryItem)
+def post_backtest_run(request: BacktestRunRequest, session: Session = Depends(get_session)) -> BacktestHistoryItem:
+    task = run_backtest(
+        session=session,
+        name=request.name,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        initial_cash=request.initial_cash,
+    )
+    return BacktestHistoryItem(
+        id=task.id,
+        name=task.name,
+        start_date=task.start_date,
+        end_date=task.end_date,
+        initial_cash=float(task.initial_cash),
+        final_equity=float(task.final_equity) if task.final_equity else None,
+        total_return_pct=task.total_return_pct,
+        trade_count=task.trade_count,
+        win_rate_pct=task.win_rate_pct,
+        status=task.status,
+        created_at=task.created_at.isoformat(),
+    )
+
+
+@app.get("/backtest/history", response_model=BacktestHistoryResponse)
+def get_backtest_history_endpoint(limit: int = 20, session: Session = Depends(get_session)) -> BacktestHistoryResponse:
+    items = get_backtest_history(session=session, limit=limit)
+    return BacktestHistoryResponse(
+        items=[
+            BacktestHistoryItem(
+                id=item.id,
+                name=item.name,
+                start_date=item.start_date,
+                end_date=item.end_date,
+                initial_cash=float(item.initial_cash),
+                final_equity=float(item.final_equity) if item.final_equity else None,
+                total_return_pct=item.total_return_pct,
+                trade_count=item.trade_count,
+                win_rate_pct=item.win_rate_pct,
+                status=item.status,
+                created_at=item.created_at.isoformat(),
+            )
+            for item in items
+        ]
+    )
+
+
+@app.get("/backtest/equity-curve/{task_id}", response_model=EquityCurveResponse)
+def get_equity_curve(task_id: int, session: Session = Depends(get_session)) -> EquityCurveResponse:
+    points = get_backtest_equity_curve(session=session, task_id=task_id)
+    return EquityCurveResponse(
+        points=[
+            EquityCurvePoint(date=point[0].isoformat(), return_pct=point[1])
+            for point in points
+        ]
     )
 
 

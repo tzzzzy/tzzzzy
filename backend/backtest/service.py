@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import PaperAccount, PaperPosition, PaperTrade
+from ..models import BacktestSnapshot, BacktestTask, PaperAccount, PaperPosition, PaperTrade, TaskStatus
 
 
 @dataclass
@@ -16,6 +17,21 @@ class BacktestSummary:
     total_return_pct: float
     trade_count: int
     win_rate_pct: float
+
+
+@dataclass
+class BacktestHistoryItem:
+    id: int
+    name: str
+    start_date: date
+    end_date: date
+    initial_cash: Decimal
+    final_equity: Decimal | None
+    total_return_pct: float
+    trade_count: int
+    win_rate_pct: float
+    status: str
+    created_at: datetime
 
 
 def calculate_summary(session: Session) -> BacktestSummary:
@@ -52,6 +68,158 @@ def calculate_summary(session: Session) -> BacktestSummary:
         trade_count=len(trades),
         win_rate_pct=round(win_rate_pct, 2),
     )
+
+
+def run_backtest(
+    session: Session,
+    name: str,
+    start_date: date,
+    end_date: date,
+    initial_cash: Decimal,
+) -> BacktestTask:
+    """Run a backtest and record the task with daily snapshots."""
+    task = BacktestTask(
+        name=name,
+        start_date=start_date,
+        end_date=end_date,
+        initial_cash=initial_cash,
+        status=TaskStatus.RUNNING.value,
+        started_at=datetime.now(timezone.utc),
+    )
+    session.add(task)
+    session.commit()
+    session.refresh(task)
+
+    try:
+        # Simulate backtest by creating daily snapshots across the backtest period
+        trades = session.execute(
+            select(PaperTrade).where(
+                (PaperTrade.executed_at >= datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc))
+                & (PaperTrade.executed_at <= datetime.combine(end_date, datetime.max.time(), tzinfo=timezone.utc))
+            ).order_by(PaperTrade.executed_at.asc())
+        ).scalars().all()
+
+        # Group trades by date
+        trades_by_date: dict[date, list[PaperTrade]] = {}
+        for trade in trades:
+            trade_date = trade.executed_at.date()
+            if trade_date not in trades_by_date:
+                trades_by_date[trade_date] = []
+            trades_by_date[trade_date].append(trade)
+
+        # Create snapshots for each date
+        current_date = start_date
+        avg_cost: dict[str, Decimal] = {}
+        position_qty: dict[str, int] = {}
+        available_cash = initial_cash
+
+        while current_date <= end_date:
+            # Process trades for this date
+            if current_date in trades_by_date:
+                for trade in trades_by_date[current_date]:
+                    symbol = trade.symbol
+                    avg_cost.setdefault(symbol, Decimal("0"))
+                    position_qty.setdefault(symbol, 0)
+
+                    if trade.side == "buy":
+                        old_qty = position_qty[symbol]
+                        new_qty = old_qty + trade.quantity
+                        if new_qty > 0:
+                            avg_cost[symbol] = (
+                                avg_cost[symbol] * Decimal(old_qty) + trade.price * Decimal(trade.quantity)
+                            ) / Decimal(new_qty)
+                        position_qty[symbol] = new_qty
+                        available_cash -= trade.price * Decimal(trade.quantity)
+                    elif trade.side == "sell":
+                        position_qty[symbol] = max(0, position_qty[symbol] - trade.quantity)
+                        available_cash += trade.price * Decimal(trade.quantity)
+
+            # Calculate position value
+            position_value = sum(
+                (avg_cost.get(symbol, Decimal("0")) * Decimal(position_qty[symbol]) for symbol in position_qty),
+                Decimal("0"),
+            )
+            total_equity = available_cash + position_value
+
+            # Calculate return percentage
+            return_pct = 0.0
+            if initial_cash > 0:
+                return_pct = float((total_equity - initial_cash) / initial_cash * Decimal("100"))
+
+            # Create snapshot
+            snapshot = BacktestSnapshot(
+                task_id=task.id,
+                snapshot_date=current_date,
+                available_cash=available_cash,
+                position_value=position_value,
+                total_equity=total_equity,
+                return_pct=round(return_pct, 3),
+            )
+            session.add(snapshot)
+
+            # Move to next date
+            current_date = current_date + timedelta(days=1)
+
+        session.commit()
+
+        # Calculate final summary
+        wins = _count_winning_rounds(trades)
+        rounds = _count_rounds(trades)
+        win_rate_pct = wins / rounds * 100 if rounds > 0 else 0.0
+
+        # Update task with results
+        task.status = TaskStatus.SUCCESS.value
+        task.ended_at = datetime.now(timezone.utc)
+        task.final_equity = total_equity
+        task.total_return_pct = round(return_pct, 3)
+        task.trade_count = len(trades)
+        task.win_rate_pct = round(win_rate_pct, 2)
+        session.commit()
+        session.refresh(task)
+
+        return task
+    except Exception as e:
+        task.status = TaskStatus.FAILED.value
+        task.error_message = str(e)
+        task.ended_at = datetime.now(timezone.utc)
+        session.commit()
+        session.refresh(task)
+        raise
+
+
+def get_backtest_history(session: Session, limit: int = 20) -> list[BacktestHistoryItem]:
+    """Retrieve recent backtest tasks."""
+    tasks = session.execute(
+        select(BacktestTask).order_by(BacktestTask.created_at.desc()).limit(limit)
+    ).scalars().all()
+
+    return [
+        BacktestHistoryItem(
+            id=task.id,
+            name=task.name,
+            start_date=task.start_date,
+            end_date=task.end_date,
+            initial_cash=task.initial_cash,
+            final_equity=task.final_equity,
+            total_return_pct=task.total_return_pct,
+            trade_count=task.trade_count,
+            win_rate_pct=task.win_rate_pct,
+            status=task.status,
+            created_at=task.created_at,
+        )
+        for task in tasks
+    ]
+
+
+def get_backtest_equity_curve(session: Session, task_id: int) -> list[tuple[date, float]]:
+    """Retrieve equity curve data for a backtest task."""
+    snapshots = session.execute(
+        select(BacktestSnapshot)
+        .where(BacktestSnapshot.task_id == task_id)
+        .order_by(BacktestSnapshot.snapshot_date.asc())
+    ).scalars().all()
+
+    return [(snapshot.snapshot_date, snapshot.return_pct) for snapshot in snapshots]
 
 
 def _count_rounds(trades: list[PaperTrade]) -> int:
