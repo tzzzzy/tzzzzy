@@ -3,7 +3,7 @@
 ## 一、产品背景
 
 ### 1.1 项目起源
-用户已有一套成熟的股票短线交易策略（详见 `投资技巧.md`），包含：
+用户已有一套成熟的股票短线交易策略（详见 `docs/投资技巧.md`），包含：
 - 均线多头排列判断
 - 6种小结构图形识别（平行四边形、收敛三角形、矩形、平台）
 - 明确的买点和止损规则
@@ -257,31 +257,18 @@
 
 ```
 investment/
-├── 投资技巧.md              # 策略文档
-├── PRD.md                   # 本文档
-├── architecture.md          # 架构文档（待创建）
-├── project.md               # 项目状态（待创建）
-│
-├── backend/                  # 后端代码
-│   ├── main.py
-│   ├── config.py
-│   ├── screener/            # 筛选引擎
-│   ├── trader/              # 交易引擎
-│   ├── backtest/            # 回测引擎
-│   ├── notifier/            # 通知服务
-│   └── database/
-│
-├── frontend/                 # 前端代码
-│   └── src/
-│
-├── data/                     # 数据缓存
-├── config/                   # 配置文件
-├── tests/                    # 测试
-├── docs/                     # 文档
-│   └── decisions/           # ADR决策记录
-│
-├── start.bat
-└── requirements.txt
+├── AGENTS.md                 # 子项目协作规范
+├── requirements.txt
+├── src/                      # 代码主目录
+│   ├── backend/
+│   ├── frontend/
+│   ├── tests/
+│   └── data/
+├── docs/                     # 文档主目录
+│   ├── PRD.md
+│   ├── architecture.md
+│   ├── 投资技巧.md
+│   └── spec/
 ```
 
 ---
@@ -318,4 +305,18 @@ investment/
 
 ---
 
-> **下一步**：PRD确认后，进入 Architect Agent 阶段，输出 `architecture.md`
+## 十五、当前实施状态（2026-03-23）
+
+### 15.1 已完成能力
+- P0/P1 主干能力：手动筛选、定时筛选、通知、模拟交易、持仓展示。
+- P2 回测能力：回测历史查询、收益曲线展示、回测参数表单化。
+- P2 指标能力：回测报告支持最大回撤与夏普比率。
+- P2 对比能力：支持多回测任务并列指标与收益曲线对照。
+- P2 数据源能力：已支持 AKShare/Tushare 运行时切换（手动筛选 + 自动调度筛选联动）。
+
+### 15.2 当前阶段
+- 当前处于阶段 4（迭代开发与审查）。
+- `docs/architecture.md` 与 `docs/spec/` 已建立并持续同步。
+
+### 15.3 下一步建议切片
+- 回测报告导出（CSV/PDF 最小可用版本）。

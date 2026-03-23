@@ -10,13 +10,18 @@ from ..models import ScreeningResult, ScreeningTask, Stock, TaskStatus
 from .engine import ScreenerEngine
 
 
-def run_manual_screening(session: Session, symbols: list[str], engine: ScreenerEngine) -> ScreeningTask:
+def run_manual_screening(
+    session: Session,
+    symbols: list[str],
+    engine: ScreenerEngine,
+    data_source: str = "akshare",
+) -> ScreeningTask:
     started_at = datetime.now(timezone.utc)
     task = ScreeningTask(
         trigger_type="manual",
         started_at=started_at,
         status=TaskStatus.RUNNING.value,
-        data_source="akshare",
+        data_source=data_source,
     )
     session.add(task)
     session.flush()

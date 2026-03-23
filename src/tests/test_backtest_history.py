@@ -4,7 +4,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from backend.db import Base, SessionLocal, engine
-from backend.backtest.service import run_backtest, get_backtest_history, get_backtest_equity_curve
+from backend.backtest.service import run_backtest, get_backtest_history, get_backtest_equity_curve, get_backtest_report
 from backend.models import BacktestTask, PaperAccount, PaperTrade
 
 
@@ -155,3 +155,61 @@ def test_get_backtest_equity_curve(isolated_session: Session):
     # Should return empty list since we didn't create snapshots
     assert isinstance(points, list)
     assert len(points) == 0
+
+
+def test_run_backtest_invalid_date_range_raises(isolated_session: Session):
+    with pytest.raises(ValueError, match="start_date must be on or before end_date"):
+        run_backtest(
+            session=isolated_session,
+            name="Invalid Range",
+            start_date=date(2024, 2, 1),
+            end_date=date(2024, 1, 1),
+            initial_cash=Decimal("100000.00"),
+        )
+
+
+def test_get_backtest_report_calculates_metrics(isolated_session: Session):
+    account = PaperAccount(
+        name="test-report",
+        initial_cash=Decimal("100000.00"),
+        available_cash=Decimal("100000.00"),
+    )
+    isolated_session.add(account)
+    isolated_session.commit()
+
+    isolated_session.add_all([
+        PaperTrade(
+            account_id=account.id,
+            symbol="000001",
+            side="buy",
+            quantity=100,
+            price=Decimal("10.00"),
+            executed_at=datetime(2024, 1, 3, 15, 0, 0, tzinfo=timezone.utc),
+        ),
+        PaperTrade(
+            account_id=account.id,
+            symbol="000001",
+            side="sell",
+            quantity=100,
+            price=Decimal("11.00"),
+            executed_at=datetime(2024, 1, 10, 15, 0, 0, tzinfo=timezone.utc),
+        ),
+    ])
+    isolated_session.commit()
+
+    task = run_backtest(
+        session=isolated_session,
+        name="Report Test",
+        start_date=date(2024, 1, 1),
+        end_date=date(2024, 1, 31),
+        initial_cash=Decimal("100000.00"),
+    )
+
+    report = get_backtest_report(session=isolated_session, task_id=task.id)
+
+    assert report is not None
+    assert report.task_id == task.id
+    assert report.trade_count == 2
+    assert report.win_rate_pct == 100.0
+    assert report.max_drawdown_pct >= 0.0
+    assert isinstance(report.sharpe_ratio, float)

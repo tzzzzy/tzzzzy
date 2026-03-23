@@ -10,14 +10,17 @@ from fastapi.testclient import TestClient
 def build_test_client(tmp_path: Path):
     database_url = f"sqlite:///{(tmp_path / 'test_scheduler_api.db').as_posix()}"
     os.environ["INVESTMENT_DATABASE_URL"] = database_url
+    os.environ["INVESTMENT_DATA_SOURCE"] = "akshare"
 
     import backend.db as db_module
     import backend.main as main_module
     import backend.models as models_module
+    import backend.screener.runtime as runtime_module
     import backend.screener.service as screener_service_module
 
     importlib.reload(db_module)
     importlib.reload(models_module)
+    importlib.reload(runtime_module)
     importlib.reload(screener_service_module)
     importlib.reload(main_module)
 

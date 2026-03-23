@@ -79,13 +79,13 @@ type BacktestHistoryItem = {
 
 ## 代码变更统计
 
-- backend/models.py: +40行 (新增2个ORM模型)
-- backend/backtest/service.py: +200行 (新增3个service函数)
-- backend/main.py: +80行 (新增3个API端点 + Response模型)
-- frontend/src/App.vue: +100行 (新增UI和交互逻辑)
-- frontend/src/style.css: +12行 (新增chart和button样式)
-- frontend/package.json: +1行 (添加echarts依赖)
-- tests/test_backtest_history.py: +150行 (新增测试)
+- src/backend/models.py: +40行 (新增2个ORM模型)
+- src/backend/backtest/service.py: +200行 (新增3个service函数)
+- src/backend/main.py: +80行 (新增3个API端点 + Response模型)
+- src/frontend/src/App.vue: +100行 (新增UI和交互逻辑)
+- src/frontend/src/style.css: +12行 (新增chart和button样式)
+- src/frontend/package.json: +1行 (添加echarts依赖)
+- src/tests/test_backtest_history.py: +150行 (新增测试)
 
 ## Git提交
 
@@ -130,11 +130,68 @@ GET /backtest/equity-curve/123
 ✅ 单元测试覆盖  
 ✅ 前端集成完成  
 
+## 近期增量（2026-03）
+
+### 已完成
+- [x] 回测参数表单化（名称/开始日期/结束日期/初始资金）
+- [x] 前后端联动参数校验（日期区间合法性、初始资金 > 0）
+- [x] 回测参数本地持久化（localStorage）
+
+### 已完成切片（本轮）
+- [x] 回测报告指标扩展：最大回撤、夏普比率
+
+### 下一切片（待开发）
+- [ ] 回测报告导出（CSV/PDF 最小能力）
+
+### 新增切片（2026-03）
+- [x] 数据源切换（AKShare/Tushare）：新增配置查询与切换 API
+- [x] 筛选任务记录写入实际数据源（`screening_tasks.data_source`）
+- [x] 数据源切换联动自动调度筛选（与手动筛选保持一致）
+- [x] 前端新增数据源读取/切换入口并完成联调验证
+- [x] 回测对比（并列指标 + 曲线对照）：新增 `/backtest/compare` 与前端多任务对比视图
+
 ## 后续improvements
 
-- [ ] 添加回测参数自定义（时间、初始资金等）
 - [ ] 支持多个回测配置模板
 - [ ] 添加回测对比功能
-- [ ] 添加更多图表指标（最大回撤、夏普比率等）
 - [ ] 导出回测报告（PDF/Excel）
 - [ ] 实时回测进度显示
+
+---
+
+## 阶段状态摘要（按 AGENTS 规范）
+
+### 当前阶段
+- 阶段 4：迭代开发与审查。
+
+### 当前进度
+- 已完成回测历史、收益曲线、回测报告指标（最大回撤/夏普）。
+- 已完成数据源切换（AKShare/Tushare）与手动/自动筛选联动。
+- 已完成回测对比（多任务并列指标 + 多曲线对照）。
+- 前后端联调完成，测试全绿。
+
+### 已知问题
+- 前端构建存在 chunk 体积告警（>500kB），当前不影响功能正确性。
+
+### 风险项
+- 切换到 Tushare 时依赖 token 与第三方可用性，需在部署环境配置密钥。
+- 回测能力仍为 MVP 口径，报告导出与多任务对比尚未实现。
+
+### 下一步计划
+- 切片 1：回测报告导出（CSV/PDF 最小能力）。
+- 切片 2：前端图表拆分与按需加载，降低构建产物体积。
+
+### 当前限制
+- 暂不覆盖实时行情与自动实盘交易（遵循 Not in Scope）。
+- 前端仍为单页聚合实现，后续可按模块拆分。
+
+### 决策变化
+- 数据源策略从“AKShare 主 + Tushare 预留”升级为“运行时可切换”。
+- 回测报告指标优先落地最大回撤与夏普，先满足可验证性与可展示性。
+
+### 发布记录
+- 本地开发验证通过：后端 `pytest -q src/tests`（51 passed）、前端 `npm run build`。
+
+### 复盘结论
+- 采用“单切片 + 测试先行 + 文档同步”的迭代方式可稳定推进。
+- 后续应优先提升报告可用性（对比/导出），再考虑更复杂扩展。

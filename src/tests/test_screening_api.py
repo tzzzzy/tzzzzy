@@ -11,14 +11,17 @@ from fastapi.testclient import TestClient
 def build_test_client(tmp_path: Path) -> TestClient:
     database_url = f"sqlite:///{(tmp_path / 'test_api.db').as_posix()}"
     os.environ["INVESTMENT_DATABASE_URL"] = database_url
+    os.environ["INVESTMENT_DATA_SOURCE"] = "akshare"
 
     import backend.db as db_module
     import backend.models as models_module
     import backend.main as main_module
+    import backend.screener.runtime as runtime_module
     import backend.screener.service as service_module
 
     importlib.reload(db_module)
     importlib.reload(models_module)
+    importlib.reload(runtime_module)
     importlib.reload(service_module)
     importlib.reload(main_module)
 
@@ -33,7 +36,7 @@ def build_test_client(tmp_path: Path) -> TestClient:
                 return Decision(True, 10.5)
             return Decision(False, None)
 
-    main_module.ScreenerEngine = FakeEngine  # type: ignore[assignment]
+    main_module.build_screener_engine = lambda _provider: FakeEngine()  # type: ignore[assignment]
     db_module.init_db()
     client = TestClient(main_module.app)
     return client

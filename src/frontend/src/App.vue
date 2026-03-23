@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, nextTick } from 'vue'
+import { computed, onMounted, ref, nextTick, watch } from 'vue'
 import * as echarts from 'echarts'
 
 const apiBase = import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8080'
+const backtestFormStorageKey = 'investment.backtest.form.v1'
 
 type ScreeningResult = {
   id: number
@@ -35,6 +36,11 @@ type SchedulerStatus = {
   trigger: string
 }
 
+type DataSourceConfig = {
+  provider: string
+  supported: string[]
+}
+
 type BacktestHistoryItem = {
   id: number
   name: string
@@ -49,9 +55,42 @@ type BacktestHistoryItem = {
   created_at: string
 }
 
+type BacktestReport = {
+  task_id: number
+  total_return_pct: number
+  trade_count: number
+  win_rate_pct: number
+  max_drawdown_pct: number
+  sharpe_ratio: number
+}
+
+type BacktestCompareItem = {
+  task_id: number
+  name: string
+  total_return_pct: number
+  trade_count: number
+  win_rate_pct: number
+  max_drawdown_pct: number
+  sharpe_ratio: number
+}
+
+type BacktestCompareCurveSeries = {
+  task_id: number
+  name: string
+  points: Array<{ date: string; return_pct: number }>
+}
+
+type BacktestComparePayload = {
+  items: BacktestCompareItem[]
+  curves: BacktestCompareCurveSeries[]
+}
+
 const symbolsText = ref('000001,600000,000333')
 const screeningStatus = ref('')
 const screeningResults = ref<ScreeningResult[]>([])
+const dataSourceProvider = ref('akshare')
+const dataSourceSupported = ref<string[]>(['akshare', 'tushare'])
+const dataSourceMessage = ref('')
 
 const tradeSymbol = ref('000001')
 const tradeQuantity = ref(100)
@@ -66,6 +105,15 @@ const schedulerMessage = ref('')
 const backtestHistory = ref<BacktestHistoryItem[]>([])
 const selectedBacktestId = ref<number | null>(null)
 const equipmentCurveData = ref<Array<{ date: string; return_pct: number }>>([]);
+const backtestReport = ref<BacktestReport | null>(null)
+const backtestCompareIds = ref<number[]>([])
+const backtestCompareData = ref<BacktestComparePayload | null>(null)
+const backtestCompareMessage = ref('')
+const backtestRunName = ref('手动回测')
+const backtestStartDate = ref('2024-01-01')
+const backtestEndDate = ref('2024-12-31')
+const backtestInitialCash = ref(100000)
+const backtestRunMessage = ref('')
 const busy = ref(false)
 
 const hasResults = computed(() => screeningResults.value.length > 0)
@@ -113,6 +161,30 @@ async function runScreening() {
     await loadResults()
   } catch (error) {
     screeningStatus.value = `筛选失败: ${String(error)}`
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadDataSourceConfig() {
+  const payload = await requestJson<DataSourceConfig>('/settings/data-source')
+  dataSourceProvider.value = payload.provider
+  dataSourceSupported.value = payload.supported
+}
+
+async function saveDataSourceConfig() {
+  busy.value = true
+  dataSourceMessage.value = ''
+  try {
+    const payload = await requestJson<DataSourceConfig>('/settings/data-source', {
+      method: 'POST',
+      body: JSON.stringify({ provider: dataSourceProvider.value }),
+    })
+    dataSourceProvider.value = payload.provider
+    dataSourceSupported.value = payload.supported
+    dataSourceMessage.value = `数据源已切换为 ${payload.provider}`
+  } catch (error) {
+    dataSourceMessage.value = `数据源切换失败: ${String(error)}`
   } finally {
     busy.value = false
   }
@@ -196,22 +268,43 @@ async function loadBacktestHistory() {
 
 async function runBacktest() {
   busy.value = true
+  backtestRunMessage.value = ''
   try {
+    if (!backtestStartDate.value || !backtestEndDate.value) {
+      backtestRunMessage.value = '请填写完整的回测日期范围'
+      return
+    }
+    if (backtestStartDate.value > backtestEndDate.value) {
+      backtestRunMessage.value = '开始日期不能晚于结束日期'
+      return
+    }
+    if (backtestInitialCash.value <= 0) {
+      backtestRunMessage.value = '初始资金必须大于 0'
+      return
+    }
+
     const result = await requestJson<BacktestHistoryItem>('/backtest/run', {
       method: 'POST',
       body: JSON.stringify({
-        name: '手动回测',
-        start_date: '2024-01-01',
-        end_date: '2024-12-31',
-        initial_cash: 100000,
+        name: backtestRunName.value,
+        start_date: backtestStartDate.value,
+        end_date: backtestEndDate.value,
+        initial_cash: backtestInitialCash.value,
       }),
     })
     await loadBacktestHistory()
-    selectedBacktestId.value = result.id
-    await loadEquityCurve(result.id)
+    await viewBacktest(result.id)
+    backtestRunMessage.value = `回测完成，任务 #${result.id}`
+  } catch (error) {
+    backtestRunMessage.value = `回测失败: ${String(error)}`
   } finally {
     busy.value = false
   }
+}
+
+async function viewBacktest(taskId: number) {
+  selectedBacktestId.value = taskId
+  await Promise.all([loadEquityCurve(taskId), loadBacktestReport(taskId)])
 }
 
 async function loadEquityCurve(taskId: number) {
@@ -219,6 +312,10 @@ async function loadEquityCurve(taskId: number) {
   equipmentCurveData.value = payload.points
   await nextTick()
   renderEquityCurveChart()
+}
+
+async function loadBacktestReport(taskId: number) {
+  backtestReport.value = await requestJson<BacktestReport>(`/backtest/report/${taskId}`)
 }
 
 function renderEquityCurveChart() {
@@ -262,16 +359,122 @@ function renderEquityCurveChart() {
   window.addEventListener('resize', () => chart.resize())
 }
 
-async function bootstrap() {
+function toggleBacktestCompare(taskId: number) {
+  if (backtestCompareIds.value.includes(taskId)) {
+    backtestCompareIds.value = backtestCompareIds.value.filter((id) => id !== taskId)
+    return
+  }
+  backtestCompareIds.value = [...backtestCompareIds.value, taskId]
+}
+
+function isBacktestSelected(taskId: number) {
+  return backtestCompareIds.value.includes(taskId)
+}
+
+async function runBacktestCompare() {
+  backtestCompareMessage.value = ''
+  if (backtestCompareIds.value.length < 2) {
+    backtestCompareMessage.value = '请至少选择 2 个回测任务进行对比'
+    return
+  }
+
   busy.value = true
   try {
-    await Promise.all([loadResults(), loadTradingData(), loadBacktestSummary(), loadSchedulerStatus(), loadBacktestHistory()])
+    const query = backtestCompareIds.value.map((id) => `task_ids=${id}`).join('&')
+    backtestCompareData.value = await requestJson<BacktestComparePayload>(`/backtest/compare?${query}`)
+    await nextTick()
+    renderBacktestCompareChart()
+  } catch (error) {
+    backtestCompareMessage.value = `回测对比失败: ${String(error)}`
   } finally {
     busy.value = false
   }
 }
 
+function renderBacktestCompareChart() {
+  const chartDiv = document.getElementById('backtest-compare-chart')
+  if (!chartDiv || !backtestCompareData.value || backtestCompareData.value.curves.length === 0) return
+
+  const series: echarts.SeriesOption[] = backtestCompareData.value.curves.map((curve) => ({
+    name: `${curve.name}(#${curve.task_id})`,
+    type: 'line',
+    smooth: true,
+    showSymbol: false,
+    data: curve.points.map((point) => [point.date, point.return_pct]),
+  }))
+
+  const chart = echarts.init(chartDiv)
+  const option: echarts.EChartsOption = {
+    tooltip: { trigger: 'axis' },
+    legend: { type: 'scroll' },
+    xAxis: { type: 'time' },
+    yAxis: {
+      type: 'value',
+      axisLabel: { formatter: '{value}%' },
+    },
+    series,
+  }
+  chart.setOption(option)
+  window.addEventListener('resize', () => chart.resize())
+}
+
+async function bootstrap() {
+  busy.value = true
+  try {
+    await Promise.all([
+      loadResults(),
+      loadTradingData(),
+      loadBacktestSummary(),
+      loadSchedulerStatus(),
+      loadBacktestHistory(),
+      loadDataSourceConfig(),
+    ])
+  } finally {
+    busy.value = false
+  }
+}
+
+function loadBacktestFormState() {
+  const raw = window.localStorage.getItem(backtestFormStorageKey)
+  if (!raw) return
+
+  try {
+    const payload = JSON.parse(raw) as {
+      name?: string
+      start_date?: string
+      end_date?: string
+      initial_cash?: number
+    }
+
+    if (typeof payload.name === 'string' && payload.name.trim()) {
+      backtestRunName.value = payload.name
+    }
+    if (typeof payload.start_date === 'string' && payload.start_date) {
+      backtestStartDate.value = payload.start_date
+    }
+    if (typeof payload.end_date === 'string' && payload.end_date) {
+      backtestEndDate.value = payload.end_date
+    }
+    if (typeof payload.initial_cash === 'number' && payload.initial_cash > 0) {
+      backtestInitialCash.value = payload.initial_cash
+    }
+  } catch {
+    window.localStorage.removeItem(backtestFormStorageKey)
+  }
+}
+
+watch([backtestRunName, backtestStartDate, backtestEndDate, backtestInitialCash], () => {
+  const payload = {
+    name: backtestRunName.value,
+    start_date: backtestStartDate.value,
+    end_date: backtestEndDate.value,
+    initial_cash: backtestInitialCash.value,
+  }
+  window.localStorage.setItem(backtestFormStorageKey, JSON.stringify(payload))
+})
+
 onMounted(() => {
+  loadBacktestFormState()
   bootstrap().catch((error) => {
     screeningStatus.value = `初始化失败: ${String(error)}`
   })
@@ -286,9 +489,14 @@ onMounted(() => {
     <section class="card">
       <h2>1. 筛选触发</h2>
       <div class="row">
+        <select v-model="dataSourceProvider">
+          <option v-for="item in dataSourceSupported" :key="item" :value="item">{{ item }}</option>
+        </select>
+        <button :disabled="busy" @click="saveDataSourceConfig">保存数据源</button>
         <input v-model="symbolsText" placeholder="股票代码，逗号分隔" />
         <button :disabled="busy" @click="runScreening">开始筛选</button>
       </div>
+      <p class="hint" v-if="dataSourceMessage">{{ dataSourceMessage }}</p>
       <p class="hint" v-if="screeningStatus">{{ screeningStatus }}</p>
 
       <table v-if="hasResults">
@@ -372,12 +580,24 @@ onMounted(() => {
     <section class="card">
       <h2>5. 回测历史与收益曲线</h2>
       <div class="row">
+        <input v-model="backtestRunName" placeholder="回测名称" />
+        <input v-model="backtestStartDate" type="date" />
+        <input v-model="backtestEndDate" type="date" />
+        <input v-model.number="backtestInitialCash" type="number" min="0.01" step="0.01" placeholder="初始资金" />
         <button :disabled="busy" @click="runBacktest">运行回测</button>
+      </div>
+      <p class="hint" v-if="backtestRunMessage">{{ backtestRunMessage }}</p>
+
+      <div v-if="backtestReport && selectedBacktestId" class="summary">
+        <div>当前任务：#{{ selectedBacktestId }}</div>
+        <div>最大回撤：{{ backtestReport.max_drawdown_pct.toFixed(3) }}%</div>
+        <div>夏普比率：{{ backtestReport.sharpe_ratio.toFixed(3) }}</div>
       </div>
 
       <table v-if="backtestHistory.length" class="compact">
         <thead>
           <tr>
+            <th>对比</th>
             <th>名称</th>
             <th>时间段</th>
             <th>收益率</th>
@@ -388,18 +608,56 @@ onMounted(() => {
         </thead>
         <tbody>
           <tr v-for="item in backtestHistory" :key="item.id">
+            <td>
+              <input
+                type="checkbox"
+                :checked="isBacktestSelected(item.id)"
+                @change="toggleBacktestCompare(item.id)"
+              />
+            </td>
             <td>{{ item.name }}</td>
             <td>{{ item.start_date }} - {{ item.end_date }}</td>
             <td>{{ item.total_return_pct.toFixed(3) }}%</td>
             <td>{{ item.trade_count }}</td>
             <td>{{ item.win_rate_pct.toFixed(2) }}%</td>
             <td>
-              <button @click="loadEquityCurve(item.id)" :disabled="busy" class="btn-small">查看</button>
+              <button @click="viewBacktest(item.id)" :disabled="busy" class="btn-small">查看</button>
             </td>
           </tr>
         </tbody>
       </table>
       <p v-else class="hint">暂无回测任务</p>
+
+      <div class="row" v-if="backtestHistory.length">
+        <button :disabled="busy" @click="runBacktestCompare">对比已选任务</button>
+        <p class="hint">已选任务：{{ backtestCompareIds.length }}</p>
+      </div>
+      <p class="hint" v-if="backtestCompareMessage">{{ backtestCompareMessage }}</p>
+
+      <table v-if="backtestCompareData && backtestCompareData.items.length" class="compact">
+        <thead>
+          <tr>
+            <th>任务</th>
+            <th>收益率</th>
+            <th>交易数</th>
+            <th>胜率</th>
+            <th>最大回撤</th>
+            <th>夏普比率</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in backtestCompareData.items" :key="item.task_id">
+            <td>{{ item.name }} (#{{ item.task_id }})</td>
+            <td>{{ item.total_return_pct.toFixed(3) }}%</td>
+            <td>{{ item.trade_count }}</td>
+            <td>{{ item.win_rate_pct.toFixed(2) }}%</td>
+            <td>{{ item.max_drawdown_pct.toFixed(3) }}%</td>
+            <td>{{ item.sharpe_ratio.toFixed(3) }}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div id="backtest-compare-chart" class="chart" v-if="backtestCompareData && backtestCompareData.curves.length"></div>
 
       <div id="equity-curve-chart" class="chart" v-if="equipmentCurveData.length"></div>
     </section>

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import math
+import statistics
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,6 +34,33 @@ class BacktestHistoryItem:
     win_rate_pct: float
     status: str
     created_at: datetime
+
+
+@dataclass
+class BacktestReport:
+    task_id: int
+    total_return_pct: float
+    trade_count: int
+    win_rate_pct: float
+    max_drawdown_pct: float
+    sharpe_ratio: float
+
+
+@dataclass
+class BacktestCompareItem:
+    task_id: int
+    name: str
+    total_return_pct: float
+    trade_count: int
+    win_rate_pct: float
+    max_drawdown_pct: float
+    sharpe_ratio: float
+
+
+@dataclass
+class BacktestCompareResult:
+    items: list[BacktestCompareItem]
+    curves: dict[int, list[tuple[date, float]]]
 
 
 def calculate_summary(session: Session) -> BacktestSummary:
@@ -78,6 +107,9 @@ def run_backtest(
     initial_cash: Decimal,
 ) -> BacktestTask:
     """Run a backtest and record the task with daily snapshots."""
+    if start_date > end_date:
+        raise ValueError("start_date must be on or before end_date")
+
     task = BacktestTask(
         name=name,
         start_date=start_date,
@@ -112,6 +144,8 @@ def run_backtest(
         avg_cost: dict[str, Decimal] = {}
         position_qty: dict[str, int] = {}
         available_cash = initial_cash
+        total_equity = initial_cash
+        return_pct = 0.0
 
         while current_date <= end_date:
             # Process trades for this date
@@ -220,6 +254,100 @@ def get_backtest_equity_curve(session: Session, task_id: int) -> list[tuple[date
     ).scalars().all()
 
     return [(snapshot.snapshot_date, snapshot.return_pct) for snapshot in snapshots]
+
+
+def get_backtest_report(session: Session, task_id: int) -> BacktestReport | None:
+    """Calculate backtest report metrics including max drawdown and sharpe ratio."""
+    task = session.execute(select(BacktestTask).where(BacktestTask.id == task_id)).scalar_one_or_none()
+    if task is None:
+        return None
+
+    snapshots = session.execute(
+        select(BacktestSnapshot)
+        .where(BacktestSnapshot.task_id == task_id)
+        .order_by(BacktestSnapshot.snapshot_date.asc())
+    ).scalars().all()
+
+    if not snapshots:
+        return BacktestReport(
+            task_id=task.id,
+            total_return_pct=task.total_return_pct,
+            trade_count=task.trade_count,
+            win_rate_pct=task.win_rate_pct,
+            max_drawdown_pct=0.0,
+            sharpe_ratio=0.0,
+        )
+
+    equities = [float(snapshot.total_equity) for snapshot in snapshots]
+
+    peak = equities[0]
+    max_drawdown_pct = 0.0
+    for equity in equities:
+        peak = max(peak, equity)
+        if peak > 0:
+            drawdown_pct = (peak - equity) / peak * 100
+            max_drawdown_pct = max(max_drawdown_pct, drawdown_pct)
+
+    daily_returns: list[float] = []
+    for idx in range(1, len(equities)):
+        prev_equity = equities[idx - 1]
+        current_equity = equities[idx]
+        if prev_equity > 0:
+            daily_returns.append((current_equity - prev_equity) / prev_equity)
+
+    sharpe_ratio = 0.0
+    if len(daily_returns) >= 2:
+        mean_return = statistics.fmean(daily_returns)
+        std_return = statistics.pstdev(daily_returns)
+        if std_return > 0:
+            sharpe_ratio = mean_return / std_return * math.sqrt(252)
+
+    return BacktestReport(
+        task_id=task.id,
+        total_return_pct=task.total_return_pct,
+        trade_count=task.trade_count,
+        win_rate_pct=task.win_rate_pct,
+        max_drawdown_pct=round(max_drawdown_pct, 3),
+        sharpe_ratio=round(sharpe_ratio, 3),
+    )
+
+
+def get_backtest_compare(session: Session, task_ids: list[int]) -> BacktestCompareResult:
+    """Build comparable report metrics and curve data for multiple backtest tasks."""
+    unique_task_ids = list(dict.fromkeys(task_ids))
+    if len(unique_task_ids) < 2:
+        raise ValueError("at least 2 task_ids are required")
+
+    tasks = session.execute(
+        select(BacktestTask).where(BacktestTask.id.in_(unique_task_ids))
+    ).scalars().all()
+    task_map = {task.id: task for task in tasks}
+
+    missing_ids = [task_id for task_id in unique_task_ids if task_id not in task_map]
+    if missing_ids:
+        raise LookupError(f"backtest task not found: {missing_ids[0]}")
+
+    items: list[BacktestCompareItem] = []
+    curves: dict[int, list[tuple[date, float]]] = {}
+    for task_id in unique_task_ids:
+        task = task_map[task_id]
+        report = get_backtest_report(session=session, task_id=task_id)
+        if report is None:
+            raise LookupError(f"backtest task not found: {task_id}")
+        items.append(
+            BacktestCompareItem(
+                task_id=task.id,
+                name=task.name,
+                total_return_pct=report.total_return_pct,
+                trade_count=report.trade_count,
+                win_rate_pct=report.win_rate_pct,
+                max_drawdown_pct=report.max_drawdown_pct,
+                sharpe_ratio=report.sharpe_ratio,
+            )
+        )
+        curves[task.id] = get_backtest_equity_curve(session=session, task_id=task.id)
+
+    return BacktestCompareResult(items=items, curves=curves)
 
 
 def _count_rounds(trades: list[PaperTrade]) -> int:

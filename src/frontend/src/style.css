@@ -49,12 +49,17 @@ h2 {
   flex-wrap: wrap;
 }
 
-input {
+input:not([type='checkbox']) {
   min-width: 140px;
   flex: 1;
   border: 1px solid #d1d5db;
   border-radius: 8px;
   padding: 10px 12px;
+}
+
+input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
 }
 
 button {
